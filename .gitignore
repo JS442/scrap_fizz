@@ -1,5 +1,7 @@
 /*.xls*
-/fizz_infos.py
+/fizz_infos_private.py
 /tect_carte.html
 /test.html
 /__pycache__
+.venv/
+*.py[cod]
