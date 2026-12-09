@@ -1,40 +1,203 @@
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+from datetime import date
+
+from openpyxl import Workbook
+from openpyxl.chart import PieChart, Reference
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from selenium import webdriver
+from selenium.common.exceptions import NoSuchElementException
 from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
-from openpyxl import Workbook
-from openpyxl.utils import get_column_letter
-from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
-from openpyxl.chart import PieChart, Reference
-import os
-import time
-import json
-import fizz_infos
-import re
-from datetime import date
 from webdriver_manager.chrome import ChromeDriverManager
 
+import fizz_infos
 
-# ============================
-# ===  UTILITAIRES GÉNÉRAUX ===
-# ============================
 
-def wait_for(driver, xpath, timeout=50):
-    return WebDriverWait(driver, timeout).until(EC.presence_of_element_located((By.XPATH, xpath)))
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
-def js_click(driver, element):
+if importlib.util.find_spec("fizz_infos_private") is not None:
+    import fizz_infos_private
+else:
+    fizz_infos_private = None
+
+
+TRANSLATIONS = {
+    "en": {
+        "saved_json": "Data saved to {filename}",
+        "cycle_days_not_found": (
+            "Could not determine the days remaining in the billing cycle "
+            "from the Fizz page: {cycle_text!r}"
+        ),
+        "login_success": "Successfully logged in.",
+        "usage_button_missing": (
+            "No usage button was found after logging in. "
+            "Check that the Fizz dashboard has loaded."
+        ),
+        "usage_extraction_complete": "Usage data extraction complete.",
+        "management_button_missing": (
+            "No phone number management button was found on the Fizz dashboard."
+        ),
+        "management_count_mismatch": (
+            "The number of management buttons does not match the number of "
+            "extracted phone numbers ({button_count} buttons, {phone_count} numbers)."
+        ),
+        "wallet_or_management_missing": (
+            "Neither the wallet link nor the management button was found "
+            "for {phone_number}."
+        ),
+        "wallet_balance_missing": (
+            "Could not find the wallet balance for {phone_number}: {balance_text!r}"
+        ),
+        "wallet_extraction_complete": "Wallet balance extraction complete.",
+        "price_missing": "Could not find a plan price for {phone_number}.",
+        "price_unrecognized": (
+            "Unrecognized Fizz price format for {phone_number}: {price_text!r}"
+        ),
+        "price_extraction_complete": "Plan price extraction complete.",
+        "no_usage_data": "No usage data was extracted; the Excel file was not created.",
+        "excel_created": "Excel report created: {filename}",
+        "excel_opened": "Excel report opened automatically.",
+        "excel_open_manually": "Open the Excel report manually: {filename}",
+        "unknown_user": "Unknown user",
+        "missing_credentials": (
+            "Private credentials are not configured. Copy "
+            "fizz_infos_private.example.py to fizz_infos_private.py and add "
+            "your Fizz login details."
+        ),
+        "browser_closed": "Browser closed.",
+        "unknown_language": "Unknown language: {language}",
+        "user_name": "User",
+        "phone_number": "Phone number",
+        "wallet_balance": "Wallet balance ($)",
+        "plan_price": "Plan price ($)",
+        "pending_change": "Pending change",
+        "cycle_days_remaining": "Days left in billing cycle",
+        "total_usage_remaining": "Total data remaining (GB)",
+        "data_type": "Data type",
+        "total_gb": "Total (GB)",
+        "remaining_gb": "Remaining (GB)",
+        "remaining_percent": "Remaining (%)",
+        "days_remaining": "Days remaining",
+        "chart_title": "Data usage",
+        "unlimited_data": "Unlimited data (24 hours)",
+    },
+    "fr": {
+        "saved_json": "Données enregistrées dans {filename}",
+        "cycle_days_not_found": (
+            "Impossible de déterminer les jours restants du cycle à partir "
+            "de la page Fizz : {cycle_text!r}"
+        ),
+        "login_success": "Connexion réussie.",
+        "usage_button_missing": (
+            "Aucun bouton d'utilisation détecté après la connexion. "
+            "Vérifiez que le tableau de bord Fizz est chargé."
+        ),
+        "usage_extraction_complete": "Extraction des données d'utilisation terminée.",
+        "management_button_missing": (
+            "Aucun bouton de gestion de numéro détecté sur le tableau de bord Fizz."
+        ),
+        "management_count_mismatch": (
+            "Le nombre de boutons de gestion ne correspond pas au nombre de "
+            "numéros extraits ({button_count} boutons, {phone_count} numéros)."
+        ),
+        "wallet_or_management_missing": (
+            "Ni le lien du portefeuille ni le bouton de gestion n'a été trouvé "
+            "pour {phone_number}."
+        ),
+        "wallet_balance_missing": (
+            "Solde du portefeuille introuvable pour {phone_number} : {balance_text!r}"
+        ),
+        "wallet_extraction_complete": "Extraction des soldes du portefeuille terminée.",
+        "price_missing": "Prix introuvable pour le numéro {phone_number}.",
+        "price_unrecognized": (
+            "Format de prix Fizz non reconnu pour {phone_number} : {price_text!r}"
+        ),
+        "price_extraction_complete": "Extraction des tarifs terminée.",
+        "no_usage_data": (
+            "Aucune donnée d'utilisation extraite ; le fichier Excel n'a pas été créé."
+        ),
+        "excel_created": "Fichier Excel créé : {filename}",
+        "excel_opened": "Le fichier Excel a été ouvert automatiquement.",
+        "excel_open_manually": "Ouvrez manuellement le fichier Excel : {filename}",
+        "unknown_user": "Utilisateur inconnu",
+        "missing_credentials": (
+            "Les identifiants privés ne sont pas configurés. Copiez "
+            "fizz_infos_private.example.py vers fizz_infos_private.py et "
+            "ajoutez vos identifiants Fizz."
+        ),
+        "browser_closed": "Navigateur fermé.",
+        "unknown_language": "Langue inconnue : {language}",
+        "user_name": "Utilisateur",
+        "phone_number": "Numéro de téléphone",
+        "wallet_balance": "Solde du portefeuille ($)",
+        "plan_price": "Prix du forfait ($)",
+        "pending_change": "Changement en attente",
+        "cycle_days_remaining": "Jours restants au cycle",
+        "total_usage_remaining": "Données totales restantes (Go)",
+        "data_type": "Type de données",
+        "total_gb": "Total (Go)",
+        "remaining_gb": "Restants (Go)",
+        "remaining_percent": "Restants (%)",
+        "days_remaining": "Jours restants",
+        "chart_title": "Utilisation des données",
+        "unlimited_data": "Données illimitées (24 heures)",
+    },
+}
+
+USAGE_BUTTON_XPATH = (
+    '//*[@id="planRecommendationSeeUsageButton-btn" '
+    'or @id="planSubstatusSeeUsageButton-btn" '
+    'or @id="planRecommendationSeeUsageButton" '
+    'or @id="planSubstatusSeeUsageButton"]'
+)
+
+LANGUAGE = fizz_infos.language
+if LANGUAGE not in TRANSLATIONS:
+    raise ValueError(
+        f"fizz_infos.language must be 'en' or 'fr'. "
+        f"Received: {LANGUAGE!r}"
+    )
+
+
+def translate(message_key, language=None, **values):
+    selected_language = language or LANGUAGE
+    if selected_language not in TRANSLATIONS:
+        raise ValueError(
+            TRANSLATIONS[LANGUAGE]["unknown_language"].format(
+                language=selected_language
+            )
+        )
+    return TRANSLATIONS[selected_language][message_key].format(**values)
+
+
+def wait_for_element(driver, xpath, timeout=50):
+    return WebDriverWait(driver, timeout).until(
+        EC.presence_of_element_located((By.XPATH, xpath))
+    )
+
+
+def click_with_javascript(driver, element):
     driver.execute_script("arguments[0].scrollIntoView(true);", element)
     time.sleep(0.5)
     driver.execute_script("window.scrollBy(0, -50);")
     time.sleep(0.5)
     driver.execute_script("arguments[0].click();", element)
 
-def save_json(data, filename="fichier_json.json"):
-    with open(filename, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    print(f"✅ Données sauvegardées dans {filename}")
+
+def save_json_file(data, filename="fizz_data.json"):
+    with open(filename, "w", encoding="utf-8") as json_file:
+        json.dump(data, json_file, ensure_ascii=False, indent=2)
+    print(translate("saved_json", filename=filename))
 
 
 def extract_cycle_days_remaining(driver):
@@ -51,14 +214,15 @@ def extract_cycle_days_remaining(driver):
 
     page_text = driver.find_element(By.TAG_NAME, "body").text
     visible_count = re.search(
-        r"\b(\d+)\s+days left in this payment cycle\b",
+        r"\b(\d+)\s+(?:days left in this payment cycle|"
+        r"jours restants dans ce cycle de facturation)\b",
         page_text,
         re.IGNORECASE,
     )
     if visible_count:
         return int(visible_count.group(1))
 
-    cycle_text = wait_for(driver, '//*[@id="billing-cycle"]').text
+    cycle_text = wait_for_element(driver, '//*[@id="billing-cycle"]').text
     iso_dates = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", cycle_text)
     if len(iso_dates) >= 2:
         try:
@@ -70,17 +234,18 @@ def extract_cycle_days_remaining(driver):
 
     month_numbers = {
         "jan": 1, "january": 1, "janv": 1, "janvier": 1,
-        "feb": 2, "february": 2, "févr": 2, "fevr": 2, "février": 2, "fevrier": 2,
+        "feb": 2, "february": 2, "fevr": 2, "févr": 2, "fevrier": 2, "février": 2,
         "mar": 3, "march": 3, "mars": 3,
         "apr": 4, "april": 4, "avr": 4, "avril": 4,
         "may": 5, "mai": 5,
         "jun": 6, "june": 6, "juin": 6,
         "jul": 7, "july": 7, "juil": 7, "juillet": 7,
-        "aug": 8, "august": 8, "août": 8, "aout": 8,
+        "aug": 8, "august": 8, "aout": 8, "août": 8,
         "sep": 9, "sept": 9, "september": 9, "septembre": 9,
         "oct": 10, "october": 10, "octobre": 10,
         "nov": 11, "november": 11, "novembre": 11,
-        "dec": 12, "december": 12, "déc": 12, "décembre": 12, "decembre": 12,
+        "dec": 12, "december": 12, "déc": 12,
+        "decembre": 12, "décembre": 12,
     }
     date_pattern = re.compile(
         r"(?:(?P<month>[A-Za-zÀ-ÿ.]+)\s+(?P<day>\d{1,2})(?:,?\s+(?P<year>\d{4}))?"
@@ -90,7 +255,9 @@ def extract_cycle_days_remaining(driver):
     )
     cycle_dates = []
     for match in date_pattern.finditer(cycle_text):
-        month_name = (match.group("month") or match.group("month_first")).rstrip(".").lower()
+        month_name = (
+            match.group("month") or match.group("month_first")
+        ).rstrip(".").lower()
         month = month_numbers.get(month_name)
         if month is None:
             continue
@@ -113,15 +280,18 @@ def extract_cycle_days_remaining(driver):
             return max((cycle_end - current_date).days + 1, 0)
 
     raise ValueError(
-        f"Impossible de déterminer les jours restants du cycle à partir de la page Fizz : {cycle_text!r}"
+        translate("cycle_days_not_found", cycle_text=cycle_text)
     )
 
 
-# ============================
-# ===  CONNEXION FIZZ ===
-# ============================
+def log_in_to_fizz(driver):
+    if fizz_infos_private is None:
+        raise RuntimeError(translate("missing_credentials"))
+    username = getattr(fizz_infos_private, "fizz_login", "")
+    password = getattr(fizz_infos_private, "fizz_password", "")
+    if not username or not password:
+        raise RuntimeError(translate("missing_credentials"))
 
-def fizz_login(driver):
     driver.get("https://zone.fizz.ca/dce/customer-ui-prod/login")
     username_field = WebDriverWait(driver, 50).until(
         EC.visibility_of_element_located((By.NAME, "identifier"))
@@ -129,74 +299,59 @@ def fizz_login(driver):
     password_field = WebDriverWait(driver, 50).until(
         EC.visibility_of_element_located((By.NAME, "credentials.passcode"))
     )
-    username_field.send_keys(fizz_infos.fizz_login)
-    password_field.send_keys(fizz_infos.fizz_password)
+    username_field.send_keys(username)
+    password_field.send_keys(password)
     password_field.send_keys(Keys.RETURN)
-    wait_for(driver, '//*[contains(text(),"usage")]')
-    print("✅ Connexion réussie.")
+    wait_for_element(driver, USAGE_BUTTON_XPATH)
+    print(translate("login_success"))
 
 
-# =====================================
-# ===  EXTRACTION DES BLOCS USAGES  ===
-# =====================================
-
-def extract_usage_blocks(driver):
-    button_xpath = (
-        '//*[@id="planRecommendationSeeUsageButton-btn" '
-        'or @id="planSubstatusSeeUsageButton-btn" '
-        'or @id="planRecommendationSeeUsageButton" '
-        'or @id="planSubstatusSeeUsageButton"]'
-    )
-    infos_all_numbers = []
+def extract_usage_data(driver):
+    all_phone_data = []
 
     buttons = WebDriverWait(driver, 50).until(
-        lambda current_driver: current_driver.find_elements(By.XPATH, button_xpath),
-        "Aucun bouton d'usage détecté après la connexion; vérifiez que le tableau de bord Fizz est chargé."
+        lambda current_driver: current_driver.find_elements(
+            By.XPATH, USAGE_BUTTON_XPATH
+        ),
+        translate("usage_button_missing"),
     )
 
-    for i in range(len(buttons)):
-        wait_for(driver, button_xpath)
-        buttons = driver.find_elements(By.XPATH, button_xpath) #pourquoi cette ligne?
-        button_i = buttons[i] # à modifier pour mettre directement Buttons[i]
-        js_click(driver, button_i)
-        wait_for(driver, '//*[@id="plan-usage-p"]')
+    for button_index in range(len(buttons)):
+        wait_for_element(driver, USAGE_BUTTON_XPATH)
+        buttons = driver.find_elements(By.XPATH, USAGE_BUTTON_XPATH)
+        click_with_javascript(driver, buttons[button_index])
+        wait_for_element(driver, '//*[@id="plan-usage-p"]')
 
-        infos = {}
-        infos["num_telephonne"] = driver.find_element(By.ID, "plan-usage-p").text
-        infos["jours_restants_cycle"] = extract_cycle_days_remaining(driver)
-        # infos["grand_total_usage"] = float(driver.find_element(By.ID, "planUsageLeftHeading").text.split(" ")[0])
-        infos["grand_total_usage"] = float(driver.find_element(By.CSS_SELECTOR, "#planUsageLeftHeading, #plan-usage-left-heading").text.split(" ")[0])
+        phone_data = {
+            "phone_number": driver.find_element(By.ID, "plan-usage-p").text,
+            "cycle_days_remaining": extract_cycle_days_remaining(driver),
+            "total_usage_remaining": float(
+                driver.find_element(
+                    By.CSS_SELECTOR,
+                    "#planUsageLeftHeading, #plan-usage-left-heading",
+                ).text.split(" ")[0]
+            ),
+        }
         data_blocks = driver.find_elements(
             By.XPATH,
-            '//div[contains(@class,"data-block") and not(contains(@class,"data-blocks")) and div[1][contains(@class,"usage-grade z-index-1")]]'
+            '//div[contains(@class,"data-block") and '
+            'not(contains(@class,"data-blocks")) and '
+            'div[1][contains(@class,"usage-grade z-index-1")]]',
         )
-        """
-        ### DEBUG ###
-        print()
-        print(infos["num_telephonne"])
-        for i in data_blocks:
-            print()
-            print("iteration: ",i)
-            print(i.get_attribute("outerHTML"))
-        print()
-        ### DEBUG ###
-        """
-        data_list = []
-        for bloc in data_blocks:
-            dict_data = extract_data_block(bloc, infos["jours_restants_cycle"])
-            data_list.append(dict_data)
-
-        infos["data_details"] = data_list
-        infos_all_numbers.append(infos)
+        phone_data["data_details"] = [
+            extract_data_block(block, phone_data["cycle_days_remaining"])
+            for block in data_blocks
+        ]
+        all_phone_data.append(phone_data)
 
         driver.back()
-        wait_for(driver, button_xpath)
+        wait_for_element(driver, USAGE_BUTTON_XPATH)
 
-    print("✅ Extraction des usages complétée.")
-    return infos_all_numbers
+    print(translate("usage_extraction_complete"))
+    return all_phone_data
 
 
-def extract_wallet_balances(driver, infos_all_numbers):
+def extract_wallet_balances(driver, all_phone_data):
     action_button_xpath = '//*[@id="planRecommendationActionNameButton2-btn"]'
     back_to_management_xpath = '//*[@id="back-button-link-router-link"]'
     wallet_link_xpath = (
@@ -205,246 +360,320 @@ def extract_wallet_balances(driver, infos_all_numbers):
     )
 
     action_buttons = WebDriverWait(driver, 50).until(
-        lambda current_driver: current_driver.find_elements(By.XPATH, action_button_xpath),
-        "Aucun bouton de gestion de numéro détecté sur le tableau de bord Fizz."
+        lambda current_driver: current_driver.find_elements(
+            By.XPATH, action_button_xpath
+        ),
+        translate("management_button_missing"),
     )
-    if len(action_buttons) != len(infos_all_numbers):
+    if len(action_buttons) != len(all_phone_data):
         raise ValueError(
-            "Le nombre de boutons de gestion ne correspond pas au nombre de numéros "
-            f"extraits ({len(action_buttons)} boutons, {len(infos_all_numbers)} numéros)."
+            translate(
+                "management_count_mismatch",
+                button_count=len(action_buttons),
+                phone_count=len(all_phone_data),
+            )
         )
 
-    for i, info in enumerate(infos_all_numbers):
+    for phone_index, phone_data in enumerate(all_phone_data):
         action_buttons = driver.find_elements(By.XPATH, action_button_xpath)
-        js_click(driver, action_buttons[i])
+        click_with_javascript(driver, action_buttons[phone_index])
 
         WebDriverWait(driver, 50).until(
             lambda current_driver: (
                 current_driver.find_elements(By.XPATH, wallet_link_xpath)
                 or current_driver.find_elements(By.XPATH, back_to_management_xpath)
             ),
-            f"Ni le lien portefeuille ni le bouton de gestion n'a été trouvé pour {info['num_telephonne']}.",
+            translate(
+                "wallet_or_management_missing",
+                phone_number=phone_data["phone_number"],
+            ),
         )
         back_navigation_count = 2
         if not driver.find_elements(By.XPATH, wallet_link_xpath):
-            js_click(driver, wait_for(driver, back_to_management_xpath))
+            click_with_javascript(
+                driver, wait_for_element(driver, back_to_management_xpath)
+            )
             back_navigation_count += 1
 
-        wallet_link = wait_for(driver, wallet_link_xpath)
-        js_click(driver, wallet_link)
+        wallet_link = wait_for_element(driver, wallet_link_xpath)
+        click_with_javascript(driver, wallet_link)
 
-        balance_text = wait_for(driver, '//*[@id="wallet-balance2"]').text
+        balance_text = wait_for_element(driver, '//*[@id="wallet-balance2"]').text
         balance_raw = re.sub(r"[\s\u00a0\u202f]", "", balance_text).replace("$", "")
         balance_match = re.search(r"\d+(?:[,.]\d{1,2})?", balance_raw)
         if not balance_match:
             raise ValueError(
-                f"Solde du portefeuille introuvable pour {info['num_telephonne']} : "
-                f"{balance_text!r}"
+                translate(
+                    "wallet_balance_missing",
+                    phone_number=phone_data["phone_number"],
+                    balance_text=balance_text,
+                )
             )
-        info["wallet_balance"] = round(
+        phone_data["wallet_balance"] = round(
             float(balance_match.group().replace(",", ".")), 2
         )
 
-        if i < len(infos_all_numbers) - 1:
+        if phone_index < len(all_phone_data) - 1:
             for _ in range(back_navigation_count):
                 driver.back()
-            wait_for(driver, action_button_xpath)
+            wait_for_element(driver, action_button_xpath)
 
-    print("✅ Extraction des soldes de portefeuille complétée.")
-    return infos_all_numbers
+    print(translate("wallet_extraction_complete"))
+    return all_phone_data
 
 
-def extract_data_block(bloc, jours_restants_cycle):
-    bloc_percent = bloc.find_element(By.XPATH, './/div[contains(@class,"usage-grade-level")]')
-    percent_float = float(bloc_percent.get_attribute("aria-valuenow"))
+def extract_data_block(data_block, cycle_days_remaining):
+    percent_element = data_block.find_element(
+        By.XPATH, './/div[contains(@class,"usage-grade-level")]'
+    )
+    percent_remaining = float(percent_element.get_attribute("aria-valuenow"))
     try:
-        bloc_amount_and_type = bloc.find_element(By.XPATH, './/div[contains(@class,"usage-amount")]')
-        lines = bloc_amount_and_type.text.split("\n")
-    except:
-        lines = ['0 MB', 'DataIllimite24H']
-    amount_with_unit, data_type = lines[0], lines[1]
-    qty, unit = amount_with_unit.split(" ")
-    total_amount = round(float(qty) / 1024, 2) if unit == "MB" else round(float(qty), 2)
+        amount_element = data_block.find_element(
+            By.XPATH, './/div[contains(@class,"usage-amount")]'
+        )
+        amount_lines = amount_element.text.split("\n")
+    except NoSuchElementException:
+        amount_lines = ["0 MB", translate("unlimited_data")]
 
-    used_amount = round(total_amount * (percent_float / 100), 2)
+    amount_with_unit, data_type = amount_lines[0], amount_lines[1]
+    quantity, unit = amount_with_unit.split(" ")
+    quantity_value = float(quantity.replace(",", "."))
+    normalized_unit = unit.casefold()
+    if normalized_unit in ("mb", "mo"):
+        total_amount = round(quantity_value / 1024, 2)
+    elif normalized_unit in ("kb", "ko"):
+        total_amount = round(quantity_value / (1024 * 1024), 2)
+    else:
+        total_amount = round(quantity_value, 2)
+    used_amount = round(total_amount * (percent_remaining / 100), 2)
 
     try:
-        bloc_days_left = bloc.find_element(By.XPATH, './/div[contains(@class,"usage-status")]')
-        nb_day_left_dirty = bloc_days_left.text
-        nb_day_left = 0 if nb_day_left_dirty == "Used" else int(nb_day_left_dirty.split("\n")[0])
-    except:
-        nb_day_left = 90 + jours_restants_cycle
+        days_element = data_block.find_element(
+            By.XPATH, './/div[contains(@class,"usage-status")]'
+        )
+        days_text = days_element.text
+        normalized_days_text = days_text.casefold()
+        used_labels = ("used", "utilisé", "utilisée", "utilise", "utilisee")
+        days_remaining = (
+            0
+            if normalized_days_text in used_labels
+            else int(days_text.split("\n")[0])
+        )
+    except NoSuchElementException:
+        days_remaining = 90 + cycle_days_remaining
 
     return {
-        "percent": int(percent_float),
-        "amount_total": total_amount,
-        "amount_used": used_amount,
+        "percent_remaining": int(percent_remaining),
+        "total_amount": total_amount,
+        "used_amount": used_amount,
         "data_type": data_type,
-        "Bloc_jours_restants": nb_day_left
+        "days_remaining": days_remaining,
     }
 
 
-# =======================================
-# ===  EXTRACTION DES TARIFS ===
-# =======================================
-
-def extract_plan_prices(driver, infos_all_numbers):
+def extract_plan_prices(driver, all_phone_data):
     driver.get("https://zone.fizz.ca/dce/customer-ui-prod/account/plan")
-    wait_for(driver, '//*[@class="dizz-plan"]')
-    bloc_numbers = driver.find_elements(By.XPATH, '//*[@class="dizz-plan"]')
+    wait_for_element(driver, '//*[@class="dizz-plan"]')
+    plan_blocks = driver.find_elements(By.XPATH, '//*[@class="dizz-plan"]')
 
-    diff = len(bloc_numbers) - len(infos_all_numbers)
-    if diff > 0:
-        bloc_numbers = bloc_numbers[:-diff]
+    extra_block_count = len(plan_blocks) - len(all_phone_data)
+    if extra_block_count > 0:
+        plan_blocks = plan_blocks[:-extra_block_count]
 
-    for bloc in bloc_numbers:
-        tel_number = bloc.find_element(By.XPATH, ".//*[contains(@class, 'text-underground-gray')]").text.strip()
-        price_elements = bloc.find_elements(
-            By.CSS_SELECTOR,
-            'dizz-price [id$="-heading-2-heading"]'
+    private_users = getattr(fizz_infos_private, "users", {}) if fizz_infos_private else {}
+    user_names = {**fizz_infos.users, **private_users}
+
+    for plan_block in plan_blocks:
+        phone_number = plan_block.find_element(
+            By.XPATH, ".//*[contains(@class, 'text-underground-gray')]"
+        ).text.strip()
+        price_elements = plan_block.find_elements(
+            By.CSS_SELECTOR, 'dizz-price [id$="-heading-2-heading"]'
         )
         if not price_elements:
-            price_elements = bloc.find_elements(
-                By.XPATH,
-                ".//div[contains(@class, 'h4')]/span"
+            price_elements = plan_block.find_elements(
+                By.XPATH, ".//div[contains(@class, 'h4')]/span"
             )
         if not price_elements:
-            raise ValueError(f"Prix introuvable pour le numéro {tel_number}.")
+            raise ValueError(
+                translate("price_missing", phone_number=phone_number)
+            )
 
-        price_raw = price_elements[0].text.strip()
-        price_match = re.search(r"\d+(?:[,.]\d{1,2})?", price_raw)
+        price_text = price_elements[0].text.strip()
+        price_match = re.search(r"\d+(?:[,.]\d{1,2})?", price_text)
         if not price_match:
-            raise ValueError(f"Format de prix Fizz non reconnu pour {tel_number} : {price_raw!r}")
-        price_clean = round(float(price_match.group().replace(",", ".")), 2)
+            raise ValueError(
+                translate(
+                    "price_unrecognized",
+                    phone_number=phone_number,
+                    price_text=price_text,
+                )
+            )
+        price = round(float(price_match.group().replace(",", ".")), 2)
 
-        change_pending_blocs = bloc.find_elements(By.XPATH, './/*[@class="dizz-alert-message text-left"]')
+        pending_blocks = plan_block.find_elements(
+            By.XPATH, './/*[@class="dizz-alert-message text-left"]'
+        )
+        pending = any(
+            block.text.casefold().startswith(("pending", "en attente"))
+            for block in pending_blocks
+        )
+        user_name = user_names.get(
+            phone_number, translate("unknown_user")
+        )
 
-        pending = False
-        for b in change_pending_blocs:
-            if b.text.startswith("Pending"):
-                pending = True
-                break
+        for phone_data in all_phone_data:
+            if phone_data["phone_number"] == phone_number:
+                phone_data["price"] = price
+                phone_data["pending"] = pending
+                phone_data["user"] = user_name
 
-        user_name = fizz_infos.users.get(tel_number, "Utilisateur inconnu")
-
-        for info in infos_all_numbers:
-            if info["num_telephonne"] == tel_number:
-                info["prix"] = price_clean
-                info["pending"] = pending
-                info["utilisateur"] = user_name
-
-    print("✅ Extraction des tarifs complétée.")
-    return infos_all_numbers
+    print(translate("price_extraction_complete"))
+    return all_phone_data
 
 
-# ==========================================
-# ===  CREATION DU FICHIER EXCEL STYLÉ ===
-# ==========================================
-
-def create_excel_file(data, filename="fichier_fizz.xlsx"):
+def create_excel_report(data, filename="fizz_data.xlsx"):
     if not data:
-        raise ValueError("Aucune donnée d'usage extraite; le fichier Excel n'a pas été créé.")
+        raise ValueError(translate("no_usage_data"))
 
-    wb = Workbook()
-    wb.remove(wb.active)
-
-    header_fill = PatternFill(start_color="DDEBF7", end_color="DDEBF7", fill_type="solid")
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    header_fill = PatternFill(
+        start_color="DDEBF7", end_color="DDEBF7", fill_type="solid"
+    )
     bold_font = Font(bold=True)
-    border = Border(left=Side(style="thin"), right=Side(style="thin"), top=Side(style="thin"), bottom=Side(style="thin"))
-    align_center = Alignment(horizontal="center", vertical="center")
+    border = Border(
+        left=Side(style="thin"),
+        right=Side(style="thin"),
+        top=Side(style="thin"),
+        bottom=Side(style="thin"),
+    )
+    centered_alignment = Alignment(horizontal="center", vertical="center")
 
-    for info in data:
-        raw_name = info.get("utilisateur", "Utilisateur inconnu")
-        safe_name = re.sub(r'[:\\/*?\[\]]', "_", raw_name)  # remplace caractères interdits
-        sheet_name = safe_name[:31]
-        sheet = wb.create_sheet(title=sheet_name)
+    for phone_data in data:
+        user_name = phone_data.get("user", translate("unknown_user"))
+        safe_name = re.sub(r'[:\\/*?\[\]]', "_", user_name)
+        worksheet = workbook.create_sheet(title=safe_name[:31])
 
-        # Informations principales
-        sheet.append(["Nom de l'utilisateur", info["utilisateur"]])
-        sheet.append(["Numéro de téléphone", info["num_telephonne"]])
-        sheet.append(["Solde du portefeuille ($)", info["wallet_balance"]])
-        sheet.append(["Prix ($)", info.get("prix", 0)])
-        sheet.append(["Changement en attente", info.get("pending", False)])
-        sheet.append(["Jours restants du cycle", info["jours_restants_cycle"]])
-        sheet.append(["Grand total GB restants", info["grand_total_usage"]])
-        sheet.append([])
+        worksheet.append([translate("user_name"), user_name])
+        worksheet.append(
+            [translate("phone_number"), phone_data["phone_number"]]
+        )
+        worksheet.append(
+            [translate("wallet_balance"), phone_data["wallet_balance"]]
+        )
+        worksheet.append(
+            [translate("plan_price"), phone_data.get("price", 0)]
+        )
+        worksheet.append(
+            [translate("pending_change"), phone_data.get("pending", False)]
+        )
+        worksheet.append(
+            [
+                translate("cycle_days_remaining"),
+                phone_data["cycle_days_remaining"],
+            ]
+        )
+        worksheet.append(
+            [
+                translate("total_usage_remaining"),
+                phone_data["total_usage_remaining"],
+            ]
+        )
+        worksheet.append([])
 
-        # Entête tableau
-        headers = ["Type de données", "Total (GB)", "Restants (GB)", "Restants (%)", "Jours restants"]
-        sheet.append(headers)
-        for cell in sheet[9]:
+        headers = [
+            translate("data_type"),
+            translate("total_gb"),
+            translate("remaining_gb"),
+            translate("remaining_percent"),
+            translate("days_remaining"),
+        ]
+        worksheet.append(headers)
+        for cell in worksheet[9]:
             cell.fill = header_fill
             cell.font = bold_font
             cell.border = border
-            cell.alignment = align_center
+            cell.alignment = centered_alignment
 
-        # Données
-        for bloc in info["data_details"]:
-            sheet.append([
-                bloc["data_type"],
-                bloc["amount_total"],
-                bloc["amount_used"],
-                bloc["percent"],
-                bloc["Bloc_jours_restants"]
-            ])
+        for data_block in phone_data["data_details"]:
+            worksheet.append(
+                [
+                    data_block["data_type"],
+                    data_block["total_amount"],
+                    data_block["used_amount"],
+                    data_block["percent_remaining"],
+                    data_block["days_remaining"],
+                ]
+            )
 
-        # Ajustement colonnes
-        for col in sheet.columns:
-            max_len = max(len(str(c.value)) if c.value else 0 for c in col)
-            sheet.column_dimensions[get_column_letter(col[0].column)].width = max(12, max_len + 2)
+        for column in worksheet.columns:
+            max_length = max(
+                len(str(cell.value)) if cell.value else 0 for cell in column
+            )
+            worksheet.column_dimensions[
+                get_column_letter(column[0].column)
+            ].width = max(12, max_length + 2)
 
-        # Création du graphique
         chart = PieChart()
-        chart.title = "Utilisation des données"
-        #chart.y_axis.title = "GB"
-        #chart.x_axis.title = "Type de données"
+        chart.title = translate("chart_title")
+        data_reference = Reference(
+            worksheet,
+            min_col=2,
+            max_col=3,
+            min_row=9,
+            max_row=9 + len(phone_data["data_details"]),
+        )
+        categories_reference = Reference(
+            worksheet,
+            min_col=1,
+            max_col=1,
+            min_row=10,
+            max_row=9 + len(phone_data["data_details"]),
+        )
+        chart.add_data(data_reference, titles_from_data=True)
+        chart.set_categories(categories_reference)
+        worksheet.add_chart(chart, "G3")
 
-        data_ref = Reference(sheet, min_col=2, max_col=3, min_row=9, max_row=9 + len(info["data_details"]))
-        cats_ref = Reference(sheet, min_col=1, max_col=1, min_row=10, max_row=9 + len(info["data_details"]))
-        chart.add_data(data_ref, titles_from_data=True)
-        chart.set_categories(cats_ref)
-
-        sheet.add_chart(chart, "G3")
-
-    wb.save(filename)
-    print(f"✅ Fichier Excel stylé créé : {filename}")
-
-    # Ouvre automatiquement le fichier Excel (Windows)
+    workbook.save(filename)
+    print(translate("excel_created", filename=filename))
+    open_file = getattr(os, "startfile", None)
+    if open_file is None:
+        print(translate("excel_open_manually", filename=filename))
+        return
     try:
-        os.startfile(filename)
-        print("📂 Fichier Excel ouvert automatiquement.")
-    except Exception:
-        print("ℹ️ Ouvre manuellement le fichier :", filename)
+        open_file(filename)
+        print(translate("excel_opened"))
+    except OSError:
+        print(translate("excel_open_manually", filename=filename))
 
-
-# ===============================
-# ===  MAIN SCRIPT EXECUTION  ===
-# ===============================
 
 def main():
-    service = Service(ChromeDriverManager().install()) # pour mettre à jour le chrome driver
-    driver = webdriver.Chrome(service=service) # ouvrir le navigateur à l'aide du chrome driver
+    if fizz_infos_private is None or not getattr(
+        fizz_infos_private, "fizz_login", ""
+    ) or not getattr(fizz_infos_private, "fizz_password", ""):
+        raise RuntimeError(translate("missing_credentials"))
 
-    base = f"Fizz_{date.today()}"
-    excel_filename = f"{base}.xlsx"
-    i = 1
-    while os.path.isfile(excel_filename): # si le fichier existe, ajoute un numéro au nom
-        excel_filename = f"{base}_{i}.xlsx"
-        i += 1
+    service = Service(ChromeDriverManager().install())
+    driver = webdriver.Chrome(service=service)
+
+    base_filename = f"Fizz_{date.today()}"
+    excel_filename = f"{base_filename}.xlsx"
+    suffix = 1
+    while os.path.isfile(excel_filename):
+        excel_filename = f"{base_filename}_{suffix}.xlsx"
+        suffix += 1
 
     try:
-        fizz_login(driver)
-        infos_all_numbers = extract_usage_blocks(driver)
-        infos_all_numbers = extract_wallet_balances(driver, infos_all_numbers)
-        infos_all_numbers = extract_plan_prices(driver, infos_all_numbers)
-        #save_json(infos_all_numbers)
-        create_excel_file(infos_all_numbers, excel_filename)
+        log_in_to_fizz(driver)
+        phone_data = extract_usage_data(driver)
+        phone_data = extract_wallet_balances(driver, phone_data)
+        phone_data = extract_plan_prices(driver, phone_data)
+        create_excel_report(phone_data, excel_filename)
     finally:
-        #input("Appuyez sur Entrée pour quitter...")
         driver.quit()
-        print("🚪 Navigateur fermé.")
+        print(translate("browser_closed"))
 
 
 if __name__ == "__main__":
     main()
-

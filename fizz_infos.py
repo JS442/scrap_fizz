@@ -1,4 +1,5 @@
-fizz_login = "yourEmail@email.com"
-fizz_password = "yourPassword"
+language = "en"  # Choose "en" for English or "fr" for French.
 
-users = {"(555) 111-2222" : "user1", "(555) 333-4444" : "User2", "(555) 444-5555" : "user3", "(450) 555-6666" : "user4"}
+# Add generic phone-number-to-name mappings here, or keep personal mappings
+# in fizz_infos_private.py so they are not published.
+users = {}
